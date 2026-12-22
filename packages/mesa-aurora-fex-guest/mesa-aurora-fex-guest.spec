@@ -10,9 +10,9 @@
 #            --define 'host_release 0.12.aurora.borealis.<12-hex>%%{?dist}' ...
 # Both lines provide mesa-dri-drivers and mesa-vulkan-drivers at their own
 # version-release, which is what this package requires.
-%{!?commit:%global commit ede6b1ff5d1eeb4d61f5219af67cbf8d30f9dca9}
+%{!?commit:%global commit 9455bd7ec5649f01ac82e28694f0dd30cd99576e}
 %{!?host_version:%global host_version 27.0.0}
-%{!?host_release:%global host_release 17%{?dist}.aurora}
+%{!?host_release:%global host_release 18%{?dist}.aurora}
 %global debug_package %{nil}
 # Fedora's x86_64 build flags carry -m64 and would turn the i686 build into a
 # second x86_64 one; meson's release buildtype sets the optimisation instead.
@@ -237,6 +237,13 @@ fi
 %{_presetdir}/80-aurora-fex-mesa.preset
 
 %changelog
+* Tue Dec 22 2026 Aurora Silicon <hey@djdev.me> - 27.0.0-18
+- Pin Mesa at 9455bd7ec564. Fullscreen Wayland apps on KWin can be shown
+  without compositing (mesa#3572), batched draws in DXVK games cost
+  less CPU time (mesa#3573), and a D3D texture coordinate fix (mesa#3574).
+- M3 Max and M3 Ultra no longer offer VK_EXT_mesh_shader, which their
+  kernel refuses (mesa#3559).
+
 * Tue Dec 22 2026 Ryan Murray <ryan@aurorasilicon.org> - 27.0.0-17
 - Pin Mesa at ede6b1ff5d1e. 3D games: cut-out textures such as leaves
   and fences no longer show wrong colours in the gaps.

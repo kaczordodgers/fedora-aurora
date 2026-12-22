@@ -1,4 +1,4 @@
-%global commit ede6b1ff5d1eeb4d61f5219af67cbf8d30f9dca9
+%global commit 9455bd7ec5649f01ac82e28694f0dd30cd99576e
 %global mesa_libclc_version 22.1.8.3
 %global debug_package %{nil}
 # Like Fedora's own mesa.spec: upstream Mesa does not support LTO. Under
@@ -8,7 +8,7 @@
 %global _lto_cflags %{nil}
 Name: mesa-aurora
 Version: 27.0.0
-Release: 17%{?dist}.aurora
+Release: 18%{?dist}.aurora
 Summary: Aurora OpenGL, Vulkan and VA-API drivers for Apple Silicon and PCIe eGPUs
 License: MIT
 URL: https://github.com/aurora-silicon/mesa
@@ -272,6 +272,13 @@ strings "$vulkan_driver" | grep -F "Mesa " | grep -F "(git-$(echo %{commit} | cu
 %{_libdir}/libRusticlOpenCL.so
 
 %changelog
+* Tue Dec 22 2026 Aurora Silicon <hey@djdev.me> - 27.0.0-18
+- Pin Mesa at 9455bd7ec564. Fullscreen Wayland apps on KWin can be shown
+  without compositing (mesa#3572), batched draws in DXVK games cost
+  less CPU time (mesa#3573), and a D3D texture coordinate fix (mesa#3574).
+- M3 Max and M3 Ultra no longer offer VK_EXT_mesh_shader, which their
+  kernel refuses (mesa#3559).
+
 * Tue Dec 22 2026 Ryan Murray <ryan@aurorasilicon.org> - 27.0.0-17
 - Pin Mesa at ede6b1ff5d1e. 3D games: cut-out textures such as leaves
   and fences no longer show wrong colours in the gaps.
