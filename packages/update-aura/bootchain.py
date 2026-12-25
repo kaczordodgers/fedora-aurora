@@ -1132,7 +1132,7 @@ class Update:
         config = self.config_path()
         if config.exists():
             for line in config.read_bytes().splitlines():
-                if re.match(rb'^(chosen\.[^=]+|display|mitigations)=', line):
+                if re.match(rb'^(chosen\.[^=]+|display|display2|hib|mitigations|tso)=', line):
                     options.append(line + b'\n')
         # Deduplicate multi-compatible trees and keep deterministic ordering.
         ctxr = self.ctxr_board()

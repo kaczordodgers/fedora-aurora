@@ -5145,6 +5145,41 @@ class TrialRetryTests(unittest.TestCase):
         self.retry()
         self.assertEqual(self.marker.read_bytes(), b'armed\nm1n1/boot.bin.next\n')
 
+    def test_forwards_aura_conf_user_options_and_ignores_others(self):
+        self.kernel('7.3', 2)
+        self.put('/etc/aura.conf', b"""# comment
+display=3840x2160@60
+display2=max
+hib=0
+tso=1
+mitigations=gofetch
+chosen.aurora,show-notch=1
+display3=max
+boot=11111111-1111-1111-1111-111111111111;Image;board.dtb;-
+chainload=11111111-1111-1111-1111-111111111111;m1n1/boot.bin
+nvme.sart=1
+unknown=1
+""")
+        _, _, _, payload = bootchain.Update(self.root, self.env).plan()
+        for wanted in (
+            b'display=3840x2160@60\n',
+            b'display2=max\n',
+            b'hib=0\n',
+            b'tso=1\n',
+            b'mitigations=gofetch\n',
+            b'chosen.aurora,show-notch=1\n',
+        ):
+            self.assertIn(wanted, payload)
+        for excluded in (
+            b'# comment',
+            b'display3=max',
+            b'boot=11111111',
+            b'chainload=11111111',
+            b'nvme.sart=1',
+            b'unknown=1',
+        ):
+            self.assertNotIn(excluded, payload)
+
     def test_prefers_aurora_boot_and_aura_conf_with_legacy_fallbacks(self):
         self.kernel('7.3', 2)
         self.put('/etc/m1n1.conf', b'display=1280x800\n')
