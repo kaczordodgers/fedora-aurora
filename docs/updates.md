@@ -160,6 +160,12 @@ recorded before arming. This checks the previous image on disk. It cannot establ
 image ran. An interrupted backup rotation, inconsistent files or an older receipt without
 the previous hash requires inspection. The service leaves the files untouched.
 
+Going back to a Btrfs snapshot removes the attempt record but not the trial files on the ESP. If the
+record of a spent trial is missing and all the other checks pass, the service restores it from the receipt,
+without another automatic trial. The next `update-aura` then removes the trial files if the live image is
+the Stage 2 of the selected kernel. A record that differs from the receipt still requires inspection, and
+a running trial without its record is never committed.
+
 On an encrypted install, a trial boot that stops at
 the disk passphrase prompt (for example, powered off or left unattended) spends `aura-try` the same
 way as a failed Stage 2, because Stage 1 cannot distinguish the two. Before arming the marker, the

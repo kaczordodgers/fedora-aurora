@@ -2336,18 +2336,120 @@ class TrialTests(unittest.TestCase):
         attempt = self.attempt(self.candidate.read_bytes())
         details = json.loads(receipt.read_text())
         self.assertEqual(details.get('previous_sha256'), hashlib.sha256(self.target.read_bytes()).hexdigest())
-        for path in (self.candidate, receipt, attempt):
+        for path in (self.candidate, receipt):
             data = path.read_bytes()
             path.unlink()
             with self.assertRaises(bootchain.Refused):
                 self.commit()
             path.write_bytes(data)
+        attempt.write_text(json.dumps(dict(details, kernel='7.2')))
+        with self.assertRaises(bootchain.Refused):
+            self.commit()
         for invalid in (dict(details, result='committed'),
                         {k: v for k, v in details.items() if k != 'previous_sha256'}):
             for path in (receipt, attempt):
                 path.write_text(json.dumps(invalid))
             with self.assertRaises(bootchain.Refused):
                 self.commit()
+
+    def roll_back_root(self):
+        """Restore a root snapshot from before the trial: the ESP keeps its files, /var loses its records."""
+        shutil.rmtree(self.root / 'var/lib/aurora-stage2')
+        self.ordinary_boot()
+
+    def esp_files(self):
+        return {path: path.read_bytes() for path in (self.root / 'esp').rglob('*') if path.is_file()}
+
+    def test_snapshot_rollback_restores_the_record_of_a_spent_trial(self):
+        for setup in (self.trial_setup, self.ctxr_setup):
+            with self.subTest(setup=setup.__name__):
+                self.setUp()
+                setup()
+                target = bootchain.Update(self.root, self.env).target()
+                target.write_bytes(bootchain.Update(self.root, self.env).plan()[3])
+                if setup == self.ctxr_setup:
+                    self.measure_ctxr(target)
+                live = target.read_bytes()
+                self.kernel('7.4', 2, board='j700' if setup == self.ctxr_setup else 'j413')
+                self.apply()
+                payload = self.candidate.read_bytes()
+                attempt = self.attempt(payload)
+                record = attempt.read_bytes()
+                self.marker.write_bytes(self.marker.read_bytes().replace(b'armed', b'spent'))
+                shutil.rmtree(self.root / 'usr/lib/modules/7.4')
+                self.roll_back_root()
+
+                before = self.esp_files()
+                status, out = self.update_aura('--commit')
+                self.assertEqual(status, 0, out)
+                self.assertIn('previous Stage 2 verified on disk', out)
+                self.assertIn("run 'sudo update-aura'", out)
+                self.assertEqual(self.esp_files(), before)
+                self.assertEqual(attempt.read_bytes(), record)
+                self.assertEqual(self.update_aura('--commit'), (0, ''))
+                self.assertEqual(self.esp_files(), before)
+
+                # The live Stage 2 is the one of the restored kernel, so the update cleans up.
+                status, out = self.update_aura()
+                self.assertEqual(status, 0, out)
+                self.assertIn('spent trial for kernel 7.4 retired', out)
+                self.assertFalse(self.marker.exists())
+                self.assertFalse(self.candidate.exists())
+                self.assertEqual(target.read_bytes(), live)
+
+                # The candidate that fell back is not tried again on its own.
+                self.kernel('7.4', 2, board='j700' if setup == self.ctxr_setup else 'j413')
+                status, out = self.update_aura()
+                self.assertEqual(status, 0, out)
+                self.assertIn('not rearming', out)
+                self.assertFalse(self.marker.exists())
+                self.assertEqual(target.read_bytes(), live)
+
+    def test_snapshot_rollback_never_grants_another_automatic_boot(self):
+        self.trial_setup()
+        self.apply()
+        self.marker.write_bytes(b'spent\nm1n1/boot.bin.next\n')
+        self.roll_back_root()
+        # Losing power before the record is back must not leave the second try open.
+        with patch.object(bootchain.Update, 'record_trial_refusal', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.commit()
+        self.assertTrue(self.attempt(self.candidate.read_bytes()).is_file())
+        for _ in range(2):
+            self.commit()
+            self.assertEqual(self.marker.read_bytes(), b'spent\nm1n1/boot.bin.next\n')
+
+    def test_snapshot_rollback_restores_no_record_without_a_verified_fallback(self):
+        self.trial_setup()
+        self.apply()
+        attempt = self.attempt(self.candidate.read_bytes())
+        receipt = self.candidate.with_name(self.candidate.name + '.json')
+        details = json.loads(receipt.read_text())
+
+        def refused():
+            before = self.esp_files()
+            with self.assertRaises(bootchain.Refused):
+                self.commit()
+            self.assertEqual(self.esp_files(), before)
+            self.assertFalse(attempt.exists())
+
+        # A running trial without its record is never committed.
+        self.sane()
+        self.trial_boot()
+        shutil.rmtree(self.root / 'var/lib/aurora-stage2')
+        refused()
+
+        self.ordinary_boot()
+        for path, content in ((self.target, b'ANOTHER-STAGE2'), (self.target, self.candidate.read_bytes()),
+                              (self.candidate, b'CHANGED'), (receipt, b'[]'),
+                              (receipt, json.dumps(dict(details, result='committed')).encode()),
+                              (receipt, json.dumps({k: v for k, v in details.items()
+                                                    if k != 'previous_sha256'}).encode())):
+            with self.subTest(path=path.name, content=content[:20]):
+                original = path.read_bytes()
+                path.write_bytes(content)
+                refused()
+                path.write_bytes(original)
 
     def test_fallback_keeps_live_and_never_rearms_this_kernel(self):
         self.trial_setup()

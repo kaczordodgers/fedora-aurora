@@ -1900,8 +1900,9 @@ class Update:
         if not matched or not count or payload[offset:offset + 2] != b'\x1f\x8b':
             raise Refused(f'Stage 2 lacks complete DTBs for {board} or compressed U-Boot')
 
-    def armed_trial(self, candidate, receipt, relative):
-        """The receipt of an armed trial when this updater armed it, else None."""
+    @staticmethod
+    def trial_receipt(candidate, receipt, relative):
+        """The receipt beside the trial candidate if it describes that candidate, else None."""
         try:
             details = json.loads(receipt.read_text())
             digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
@@ -1910,8 +1911,32 @@ class Update:
         if (not isinstance(details, dict) or details.get('path') != relative
                 or details.get('sha256') != digest):
             return None
-        _, recorded = self.attempt(digest)
+        return details
+
+    def armed_trial(self, candidate, receipt, relative):
+        """The receipt of an armed trial when this updater armed it, else None."""
+        details = self.trial_receipt(candidate, receipt, relative)
+        if details is None:
+            return None
+        _, recorded = self.attempt(details['sha256'])
         return details if recorded == details else None
+
+    def restore_attempt(self, details):
+        """Record a spent trial again whose attempt record is gone.
+
+        Going back to a snapshot of the root removes the record, but not the
+        trial files on the ESP. The record only keeps this candidate from
+        another automatic trial. The record of its second try can be gone too,
+        so close that first: an interruption must never grant another boot.
+        """
+        self.close_second_try(details['sha256'])
+        attempt = self.attempts() / details['sha256']
+        attempt.parent.mkdir(parents=True, exist_ok=True)
+        sync_dir(attempt.parent.parent)
+        replace_file(attempt, (json.dumps(details, sort_keys=True) + '\n').encode())
+        self.record_trial_refusal(details['sha256'], reason='selection-changed',
+                                  detail='its attempt record was missing, as after going back to a snapshot, '
+                                         'and was restored from the receipt')
 
     def withdraw_trial(self, paths, details, reason):
         """Disarm a trial that was never booted. Its candidate may be armed again.
@@ -2710,13 +2735,18 @@ class Update:
             # the candidate at the configured path. Older Stage 1s (e.g. b8)
             # report a version but no digest of the image they actually loaded.
             self.backup_paths(target)
-            details = self.armed_trial(candidate, receipt, relative)
-            if not details or details.get('result') is not None or not target.is_file():
+            details = self.trial_receipt(candidate, receipt, relative)
+            recorded = self.attempt(details['sha256'])[1] if details else None
+            # A missing record is restored below. One that disagrees is not.
+            if (not details or recorded not in (None, details) or details.get('result') is not None
+                    or not target.is_file()):
                 raise Refused(f'cannot verify fallback for {relative}')
             current_hash = hashlib.sha256(target.read_bytes()).hexdigest()
             if (current_hash == details['sha256'] or current_hash != details.get('previous_sha256')
                     or self.stage1_hold(target)):
                 raise Refused(f'cannot verify the previous Stage 2 for {relative}')
+            if recorded is None:
+                self.restore_attempt(details)
             refusal = self.trial_refusal(details['sha256'])
             if refusal is not None:
                 if not refusal['reported']:
