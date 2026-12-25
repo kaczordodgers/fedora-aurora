@@ -747,6 +747,241 @@ class SpecTests(unittest.TestCase):
             conf.write_text('GRUB_TERMINAL_OUTPUT="gfxterm"\n')
             run()
             self.assertEqual(conf.read_text(), 'GRUB_TERMINAL_OUTPUT="gfxterm"\n')
+
+    def test_grub_migrations_keep_files_intact_on_write_failure_and_preserve_links(self):
+        uuid_script = ROOT / 'packages' / 'aurora-platform' / 'aurora-grub-uuid'
+        console_script = ROOT / 'packages' / 'aurora-platform' / 'aurora-grub-console'
+        fresh = ('insmod fat\nsearch --no-floppy --fs-uuid --set=root 81f0fc7d-1e2c\n'
+                 'search --no-floppy --fs-uuid --set=boot 8790-1917\ninsmod blscfg\n')
+        stale = fresh.replace('8790-1917', '6ADB-FEED')
+        orig_conf = 'GRUB_TIMEOUT=5\nGRUB_TERMINAL_OUTPUT="gfxterm"\n'
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bindir = root / 'bin'
+            bindir.mkdir()
+            gen = root / 'generated'
+            gen.write_text(fresh)
+            mkcfg = bindir / 'grub2-mkconfig'
+            mkcfg.write_text(f'#!/bin/sh\ncat "{gen}"\n')
+            mkcfg.chmod(0o755)
+            base_env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}")
+
+            # Read-only directory with writable file: staging backup/temp fails,
+            # original file must remain completely untouched (not truncated).
+            if os.geteuid() != 0:
+                ro_boot = root / 'ro_boot'
+                ro_boot.mkdir()
+                cfg = ro_boot / 'grub.cfg'
+                cfg.write_text(stale)
+                ro_boot.chmod(0o555)
+                try:
+                    res = subprocess.run(
+                        ['sh', str(uuid_script)],
+                        env=dict(base_env, AURORA_GRUB_CFG=str(cfg)),
+                        capture_output=True, text=True,
+                    )
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertEqual(cfg.read_text(), stale)
+                finally:
+                    ro_boot.chmod(0o755)
+
+                mkcfg.write_text(
+                    '#!/bin/sh\n. "$AURORA_GRUB_DEFAULTS"\n'
+                    'out="terminal_output $GRUB_TERMINAL_OUTPUT"\n'
+                    'if [ "${1:-}" = -o ]; then echo "$out" > "$2"; else echo "$out"; fi\n'
+                )
+                ro_etc = root / 'ro_etc'
+                ro_etc.mkdir()
+                conf = ro_etc / 'grub'
+                conf.write_text(orig_conf)
+                cfg2 = root / 'grub2.cfg'
+                cfg2.write_text('terminal_output gfxterm\n')
+                state = root / 'state_ro' / 'applied'
+                ro_etc.chmod(0o555)
+                try:
+                    res = subprocess.run(
+                        ['sh', str(console_script)],
+                        env=dict(base_env, AURORA_GRUB_DEFAULTS=str(conf),
+                                 AURORA_GRUB_CFG=str(cfg2), AURORA_GRUB_STATE=str(state)),
+                        capture_output=True, text=True,
+                    )
+                    self.assertNotEqual(res.returncode, 0)
+                    self.assertEqual(conf.read_text(), orig_conf)
+                    self.assertEqual(cfg2.read_text(), 'terminal_output gfxterm\n')
+                    self.assertFalse(state.exists())
+                finally:
+                    ro_etc.chmod(0o755)
+
+            # Failing grub2-mkconfig -o must leave grub.cfg untouched and roll back /etc/default/grub.
+            mkcfg.write_text(
+                '#!/bin/sh\n. "$AURORA_GRUB_DEFAULTS"\n'
+                'if [ "${1:-}" = -o ]; then : > "$2"; exit 1; fi\n'
+                'echo "terminal_output $GRUB_TERMINAL_OUTPUT"\n'
+            )
+            conf3 = root / 'grub3'
+            conf3.write_text(orig_conf)
+            cfg3 = root / 'grub3.cfg'
+            cfg3.write_text('terminal_output gfxterm\n')
+            state3 = root / 'state_fail' / 'applied'
+            res = subprocess.run(
+                ['sh', str(console_script)],
+                env=dict(base_env, AURORA_GRUB_DEFAULTS=str(conf3),
+                         AURORA_GRUB_CFG=str(cfg3), AURORA_GRUB_STATE=str(state3)),
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual(conf3.read_text(), orig_conf)
+            self.assertEqual(cfg3.read_text(), 'terminal_output gfxterm\n')
+            self.assertFalse(state3.exists())
+
+            # Symlinks and restrictive file modes are preserved across atomic replacement.
+            real_cfg = root / 'real_grub.cfg'
+            real_cfg.write_text(stale)
+            real_cfg.chmod(0o600)
+            link_cfg = root / 'link_grub.cfg'
+            link_cfg.symlink_to(real_cfg)
+            mkcfg.write_text(f'#!/bin/sh\ncat "{gen}"\n')
+            subprocess.run(
+                ['sh', str(uuid_script)],
+                env=dict(base_env, AURORA_GRUB_CFG=str(link_cfg)),
+                check=True,
+            )
+            self.assertTrue(link_cfg.is_symlink())
+            self.assertEqual(real_cfg.read_text(), fresh)
+            self.assertEqual(real_cfg.stat().st_mode & 0o777, 0o600)
+
+            real_conf = root / 'real_grub_defaults'
+            real_conf.write_text(orig_conf)
+            real_conf.chmod(0o640)
+            link_conf = root / 'link_grub_defaults'
+            link_conf.symlink_to(real_conf)
+            real_cfg2 = root / 'real_grub2.cfg'
+            real_cfg2.write_text('terminal_output gfxterm\n')
+            real_cfg2.chmod(0o600)
+            link_cfg2 = root / 'link_grub2.cfg'
+            link_cfg2.symlink_to(real_cfg2)
+            state4 = root / 'state_sym' / 'applied'
+            mkcfg.write_text(
+                '#!/bin/sh\n. "$AURORA_GRUB_DEFAULTS"\n'
+                'out="terminal_output $GRUB_TERMINAL_OUTPUT"\n'
+                'if [ "${1:-}" = -o ]; then echo "$out" > "$2"; else echo "$out"; fi\n'
+            )
+            subprocess.run(
+                ['sh', str(console_script)],
+                env=dict(base_env, AURORA_GRUB_DEFAULTS=str(link_conf),
+                         AURORA_GRUB_CFG=str(link_cfg2), AURORA_GRUB_STATE=str(state4)),
+                check=True,
+            )
+            self.assertTrue(link_conf.is_symlink())
+            self.assertTrue(link_cfg2.is_symlink())
+            self.assertEqual(real_conf.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(real_cfg2.stat().st_mode & 0o777, 0o600)
+            self.assertIn('GRUB_TERMINAL_OUTPUT="console"\n', real_conf.read_text())
+            self.assertEqual(real_cfg2.read_text(), 'terminal_output console\n')
+            self.assertTrue(state4.exists())
+
+    def test_grub_migrations_survive_full_tmpfs(self):
+        probe = subprocess.run(
+            ['unshare', '-r', '-m', 'sh', '-c',
+             'd=$(mktemp -d) && mount -t tmpfs -o size=64k tmpfs "$d" && umount "$d" && rmdir "$d"'],
+            capture_output=True, text=True,
+        )
+        if probe.returncode != 0:
+            self.skipTest(f'unprivileged tmpfs mount unavailable: {probe.stderr.strip()}')
+
+        uuid_script = ROOT / 'packages' / 'aurora-platform' / 'aurora-grub-uuid'
+        console_script = ROOT / 'packages' / 'aurora-platform' / 'aurora-grub-console'
+        helper = r'''
+import os, pathlib, subprocess, sys, tempfile
+
+uuid_script, console_script = sys.argv[1], sys.argv[2]
+
+def fill(path):
+    try:
+        with open(path, "wb", buffering=0) as f:
+            while True:
+                f.write(b"x" * 4096)
+    except OSError:
+        pass
+
+root = pathlib.Path(tempfile.mkdtemp(prefix="grub-enospc-"))
+try:
+    mnt = root / "full"
+    mnt.mkdir()
+    subprocess.run(["mount", "-t", "tmpfs", "-o", "size=64k", "tmpfs", str(mnt)], check=True)
+    try:
+        bindir = root / "bin"
+        bindir.mkdir()
+
+        # 1) aurora-grub-uuid on a full /boot where replacement crosses a 4 KiB block boundary.
+        pad = ("# " + "a" * 77 + "\n") * 50
+        stale = pad + "insmod fat\nsearch --no-floppy --fs-uuid --set=boot 6ADB-FEED\ninsmod blscfg\n"
+        stale = ("#" * (4096 - len(stale))) + stale
+        fresh = stale.replace("6ADB-FEED", "87901917-1234-5678-9abc-def012345678")
+        gen = root / "generated"
+        gen.write_text(fresh)
+        mkcfg = bindir / "grub2-mkconfig"
+        mkcfg.write_text(f'#!/bin/sh\ncat "{gen}"\n')
+        mkcfg.chmod(0o755)
+        cfg = mnt / "grub.cfg"
+        cfg.write_text(stale)
+        fill(mnt / "filler")
+        env = dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}', AURORA_GRUB_CFG=str(cfg))
+        r1 = subprocess.run(["sh", uuid_script], env=env, capture_output=True, text=True)
+        assert r1.returncode != 0, f"expected non-zero on full /boot, got {r1.returncode}"
+        assert cfg.read_text() == stale, f"grub.cfg was modified or truncated (len={len(cfg.read_text())})"
+
+        # 2) aurora-grub-console on a full /etc.
+        for f in list(mnt.iterdir()):
+            f.unlink()
+        mkcfg.write_text(
+            '#!/bin/sh\n. "$AURORA_GRUB_DEFAULTS"\n'
+            'out="terminal_output $GRUB_TERMINAL_OUTPUT"\n'
+            'if [ "${1:-}" = -o ]; then echo "$out" > "$2"; else echo "$out"; fi\n'
+        )
+        orig_conf = 'GRUB_TIMEOUT=5\nGRUB_TERMINAL_OUTPUT="gfxterm"\n'
+        conf = mnt / "grub"
+        conf.write_text(orig_conf)
+        cfg2 = root / "grub2.cfg"
+        cfg2.write_text("terminal_output gfxterm\n")
+        state = root / "state" / "applied"
+        fill(mnt / "filler")
+        env2 = dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}',
+                    AURORA_GRUB_DEFAULTS=str(conf), AURORA_GRUB_CFG=str(cfg2), AURORA_GRUB_STATE=str(state))
+        r2 = subprocess.run(["sh", console_script], env=env2, capture_output=True, text=True)
+        assert r2.returncode != 0, f"expected non-zero on full /etc, got {r2.returncode}"
+        assert conf.read_text() == orig_conf, f"/etc/default/grub changed: {conf.read_text()!r}"
+        assert cfg2.read_text() == "terminal_output gfxterm\n", f"grub.cfg changed: {cfg2.read_text()!r}"
+        assert not state.exists(), "state marker was written despite failure"
+
+        # 3) aurora-grub-console on a full /boot.
+        for f in list(mnt.iterdir()):
+            f.unlink()
+        conf3 = root / "grub3"
+        conf3.write_text(orig_conf)
+        cfg3 = mnt / "grub.cfg"
+        cfg3.write_text("terminal_output gfxterm\n")
+        state3 = root / "state3" / "applied"
+        fill(mnt / "filler")
+        env3 = dict(os.environ, PATH=f'{bindir}:{os.environ["PATH"]}',
+                    AURORA_GRUB_DEFAULTS=str(conf3), AURORA_GRUB_CFG=str(cfg3), AURORA_GRUB_STATE=str(state3))
+        r3 = subprocess.run(["sh", console_script], env=env3, capture_output=True, text=True)
+        assert r3.returncode != 0, f"expected non-zero on full /boot, got {r3.returncode}"
+        assert conf3.read_text() == orig_conf, f"/etc/default/grub not rolled back: {conf3.read_text()!r}"
+        assert cfg3.read_text() == "terminal_output gfxterm\n", f"grub.cfg changed: {cfg3.read_text()!r}"
+        assert not state3.exists(), "state marker was written despite failure"
+    finally:
+        subprocess.run(["umount", str(mnt)], check=False)
+finally:
+    subprocess.run(["rm", "-rf", str(root)], check=False)
+'''
+        res = subprocess.run(
+            ['unshare', '-r', '-m', sys.executable, '-c', helper, str(uuid_script), str(console_script)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+
     def test_aura_refresh_keeps_stage1_builds_and_tools_on_their_own_source(self):
         pin = json.loads((ROOT / 'sources.json').read_text())['aura']
         stage1 = pin['extra_sources']['aura-stage1']

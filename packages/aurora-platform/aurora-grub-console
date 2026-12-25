@@ -20,31 +20,93 @@ state=${AURORA_GRUB_STATE:-/var/lib/aurora/grub-console-applied}
 [ -e "$state" ] && exit 0
 command -v grub2-mkconfig > /dev/null || exit 0
 [ -f "$conf" ] && [ -f "$cfg" ] || exit 0
-mkdir -p "${state%/*}"
 if ! grep -Eq '^GRUB_TERMINAL_OUTPUT="?gfxterm"?[[:space:]]*$' "$conf"; then
-    touch "$state"
+    mkdir -p "${state%/*}" && touch "$state" || :
     exit 0
 fi
+
+conf_target=$conf
+if [ -L "$conf" ]; then
+    conf_target=$(readlink -f -- "$conf") || exit 0
+    [ -f "$conf_target" ] || exit 0
+fi
+cfg_target=$cfg
+if [ -L "$cfg" ]; then
+    cfg_target=$(readlink -f -- "$cfg") || exit 0
+    [ -f "$cfg_target" ] || exit 0
+fi
+
+current=$(mktemp) || exit 0
+backup_tmp=
+rollback_tmp=
+conf_tmp=
+cfg_tmp=
+cleanup() {
+    rm -f -- "$current" ${backup_tmp:+"$backup_tmp"} ${rollback_tmp:+"$rollback_tmp"} \
+        ${conf_tmp:+"$conf_tmp"} ${cfg_tmp:+"$cfg_tmp" "$cfg_tmp.new"}
+}
+trap cleanup EXIT
+
+copy_attrs() {
+    cp --attributes-only --preserve=mode,ownership -- "$1" "$2" || return 1
+    if command -v selinuxenabled > /dev/null 2>&1 && selinuxenabled 2>/dev/null; then
+        chcon --reference="$1" -- "$2" 2>/dev/null ||
+            [ "$(stat -c %C -- "$1" 2>/dev/null)" = "$(stat -c %C -- "$2" 2>/dev/null)" ] ||
+            return 1
+    fi
+}
 
 # --no-grubenv-update: Fedora's 10_linux otherwise rewrites every BLS entry's
 # options (and /etc/kernel/cmdline) from /etc/default/grub, dropping arguments
 # added with grubby, such as a J700's apple_sep.os_uuid pin.
-current=$(mktemp) || exit 0
-trap 'rm -f "$current"' EXIT
 if ! grub2-mkconfig --no-grubenv-update > "$current" 2>/dev/null || ! cmp -s "$current" "$cfg"; then
     echo "aurora-grub-console: $cfg is not what grub2-mkconfig generates; leaving GRUB_TERMINAL_OUTPUT=gfxterm" >&2
     exit 0
 fi
 
-cp -p "$conf" "$conf.aurora-gfxterm"
-# Rewrite in place, keeping the file's owner, mode and SELinux label.
-sed 's/^GRUB_TERMINAL_OUTPUT=.*/GRUB_TERMINAL_OUTPUT="console"/' "$conf.aurora-gfxterm" > "$conf"
-if grub2-mkconfig -o "$cfg" --no-grubenv-update > /dev/null 2>&1; then
-    touch "$state"
-else
-    # Put both back as they were.
-    cp -p "$conf.aurora-gfxterm" "$conf"
-    cp -p "$current" "$cfg"
-    echo "aurora-grub-console: grub2-mkconfig failed; nothing changed" >&2
+# Stage the backup, rollback link, updated /etc/default/grub and grub.cfg slot
+# before modifying anything, keeping owner, mode, ACLs and SELinux label.
+backup_tmp=$(mktemp -- "$conf.aurora-gfxterm.XXXXXX") &&
+    cp -p -- "$conf_target" "$backup_tmp" &&
+    sync -- "$backup_tmp" || {
+    echo "aurora-grub-console: cannot back up $conf; nothing changed" >&2
+    exit 1
+}
+rollback_tmp=$(mktemp -- "$conf_target.rollback.XXXXXX") &&
+    { ln -f -- "$conf_target" "$rollback_tmp" 2>/dev/null || cp -p -- "$conf_target" "$rollback_tmp"; } || {
+    echo "aurora-grub-console: cannot prepare rollback for $conf; nothing changed" >&2
+    exit 1
+}
+conf_tmp=$(mktemp -- "$conf_target.XXXXXX") &&
+    sed 's/^GRUB_TERMINAL_OUTPUT=.*/GRUB_TERMINAL_OUTPUT="console"/' "$conf_target" > "$conf_tmp" &&
+    [ -s "$conf_tmp" ] &&
+    copy_attrs "$conf_target" "$conf_tmp" &&
+    sync -- "$conf_tmp" || {
+    echo "aurora-grub-console: cannot stage $conf; nothing changed" >&2
+    exit 1
+}
+cfg_tmp=$(mktemp -- "$cfg_target.XXXXXX") || {
+    echo "aurora-grub-console: cannot stage $cfg; nothing changed" >&2
+    exit 1
+}
+if ! mv -fT -- "$conf_tmp" "$conf_target"; then
+    echo "aurora-grub-console: cannot replace $conf; nothing changed" >&2
+    exit 1
 fi
-exit 0
+conf_tmp=
+if grub2-mkconfig -o "$cfg_tmp" --no-grubenv-update > /dev/null 2>&1 &&
+   [ -s "$cfg_tmp" ] &&
+   copy_attrs "$cfg_target" "$cfg_tmp" &&
+   sync -- "$cfg_tmp" &&
+   mv -fT -- "$cfg_tmp" "$cfg_target"; then
+    cfg_tmp=
+    if mv -fT -- "$backup_tmp" "$conf.aurora-gfxterm"; then
+        backup_tmp=
+    fi
+    mkdir -p "${state%/*}" && touch "$state" || :
+    exit 0
+fi
+mv -fT -- "$rollback_tmp" "$conf_target" || :
+rollback_tmp=
+echo "aurora-grub-console: grub2-mkconfig failed; nothing changed" >&2
+exit 1

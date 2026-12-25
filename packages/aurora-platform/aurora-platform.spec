@@ -3,7 +3,7 @@
 
 Name: aurora-platform
 Version: 44
-Release: 101%{?dist}
+Release: 102%{?dist}
 Summary: Aurora Apple Silicon hardware stack
 License: MIT
 URL: https://github.com/aurora-silicon/fedora-aurora
@@ -501,6 +501,11 @@ fi
 %{_unitdir}/user@.service.d/60-aurora-gdm-monitors-sync.conf
 
 %changelog
+* Fri Dec 25 2026 kaczordodgers <336236323+kaczordodgers@users.noreply.github.com> - 44-102
+- aurora-platform-core: stage aurora-grub-uuid and aurora-grub-console
+  backups and replacements beside their targets before renaming them into
+  place, so a full /boot or /etc leaves grub.cfg and /etc/default/grub intact.
+
 * Thu Dec 24 2026 BL3IP <230514768+BL3IP@users.noreply.github.com> - 44-101
 - aurora-platform-kdump: keep the crash kernel at 512 MiB. kdump-utils wrote
   its own default over every boot entry when it was installed or updated, and

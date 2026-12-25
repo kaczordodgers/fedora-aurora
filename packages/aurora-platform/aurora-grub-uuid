@@ -16,8 +16,29 @@ cfg=${AURORA_GRUB_CFG:-/boot/grub2/grub.cfg}
 command -v grub2-mkconfig > /dev/null || exit 0
 [ -f "$cfg" ] || exit 0
 
+target=$cfg
+if [ -L "$cfg" ]; then
+    target=$(readlink -f -- "$cfg") || exit 0
+    [ -f "$target" ] || exit 0
+fi
+
 current=$(mktemp) || exit 0
-trap 'rm -f "$current"' EXIT
+backup_tmp=
+cfg_tmp=
+cleanup() {
+    rm -f -- "$current" ${backup_tmp:+"$backup_tmp"} ${cfg_tmp:+"$cfg_tmp"}
+}
+trap cleanup EXIT
+
+copy_attrs() {
+    cp --attributes-only --preserve=mode,ownership -- "$1" "$2" || return 1
+    if command -v selinuxenabled > /dev/null 2>&1 && selinuxenabled 2>/dev/null; then
+        chcon --reference="$1" -- "$2" 2>/dev/null ||
+            [ "$(stat -c %C -- "$1" 2>/dev/null)" = "$(stat -c %C -- "$2" 2>/dev/null)" ] ||
+            return 1
+    fi
+}
+
 # --no-grubenv-update: without it Fedora's 10_linux rewrites every BLS entry's
 # options (and /etc/kernel/cmdline) from /etc/default/grub, dropping arguments
 # added with grubby, such as a J700's apple_sep.os_uuid pin.
@@ -35,7 +56,29 @@ if printf '%s\n' "$changed" |
     exit 0
 fi
 
-cp -p "$cfg" "$cfg.aurora-uuid"
-# Rewrite in place, keeping the file's owner, mode and SELinux label.
-cat "$current" > "$cfg" || cp -p "$cfg.aurora-uuid" "$cfg"
+# Stage both the backup and the replacement beside their targets so a full
+# /boot leaves grub.cfg intact, keeping owner, mode, ACLs and SELinux label.
+backup_tmp=$(mktemp -- "$cfg.aurora-uuid.XXXXXX") &&
+    cp -p -- "$target" "$backup_tmp" &&
+    sync -- "$backup_tmp" || {
+    echo "aurora-grub-uuid: cannot back up $cfg; leaving it unchanged" >&2
+    exit 1
+}
+cfg_tmp=$(mktemp -- "$target.XXXXXX") &&
+    cat -- "$current" > "$cfg_tmp" &&
+    copy_attrs "$target" "$cfg_tmp" &&
+    sync -- "$cfg_tmp" || {
+    echo "aurora-grub-uuid: cannot stage replacement for $cfg; leaving it unchanged" >&2
+    exit 1
+}
+if ! mv -fT -- "$backup_tmp" "$cfg.aurora-uuid"; then
+    echo "aurora-grub-uuid: cannot place backup $cfg.aurora-uuid; leaving $cfg unchanged" >&2
+    exit 1
+fi
+backup_tmp=
+if ! mv -fT -- "$cfg_tmp" "$target"; then
+    echo "aurora-grub-uuid: cannot replace $cfg; leaving it unchanged" >&2
+    exit 1
+fi
+cfg_tmp=
 exit 0
