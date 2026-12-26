@@ -21,9 +21,10 @@ class GuardWarning(unittest.TestCase):
         self.fake('wall', 'read -r title; echo "wall $title" >> "$LOG"')
         self.fake('notify-send', 'echo "notify $DBUS_SESSION_BUS_ADDRESS $*" >> "$LOG"')
         self.fake('setpriv', 'echo "$1 $2 $3" >> "$LOG"; shift 3; exec "$@"')
-        # The wait ends when both messages are out, as two minutes are enough for them.
+        # The wait ends when both messages are out, as two minutes are enough for them,
+        # or with the test's folder, so that a failed test leaves nothing running.
         self.fake('sleep', '''echo "wait $1" >> "$LOG"
-            until grep -q '^wall' "$LOG" && grep -q '^notify' "$LOG"; do :; done''')
+            while [ -e "$LOG" ] && ! { grep -q '^wall' "$LOG" && grep -q '^notify' "$LOG"; }; do :; done''')
         self.bus = self.root / 'user/1000/bus'
         self.bus.parent.mkdir(parents=True)
         listener = socket.socket(socket.AF_UNIX)
@@ -62,6 +63,7 @@ class GuardWarning(unittest.TestCase):
         os.mkfifo(never)
         self.addCleanup(os.close, os.open(never, os.O_RDWR))  # Nothing to read until the test is over.
         self.fake('notify-send', 'echo notify >> "$LOG"; read -r _ < "$LOG.never"')
+        self.fake('timeout', 'shift; exec "$@"')  # Its limit would hide a script that waits for the desktop.
         self.assertIn('wait 120\n', self.warn('failed'))  # Returns although notify-send never does.
 
     def test_the_restart_keeps_its_time_and_does_not_depend_on_the_warning(self):
