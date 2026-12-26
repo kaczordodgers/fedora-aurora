@@ -152,7 +152,8 @@ use this command to dispose of another tool's spent marker.
 
 The trial retains Stage 1's watchdog fallback. A twelve-minute `aurora-stage2-guard.timer` also reboots
 an uncommitted trial, covering a Linux boot that feeds the hardware watchdog but cannot pass the checks
-or reach the commit service. It does nothing after a successful commit or on an ordinary boot.
+or reach the commit service. Two minutes before that restart it warns everybody who is logged in, on the
+desktop and in terminals. It does nothing after a successful commit or on an ordinary boot.
 
 When a marker is spent and the boot reports no trial, the commit service checks the
 candidate, receipt and pending attempt. It compares the configured file with the SHA-256

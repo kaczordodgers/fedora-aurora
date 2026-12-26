@@ -1,6 +1,6 @@
 Name: update-aura
 Version: 20261124
-Release: 44%{?dist}.aurora
+Release: 45%{?dist}.aurora
 Summary: Transactional Aurora Stage 2 updates with retained-kernel DTB checks
 License: MIT
 URL: https://github.com/aurora-silicon/fedora-aurora
@@ -23,6 +23,7 @@ Source15: aurora-upgrade-offer.sh
 Source16: 94-aurora-trial.install
 Source17: stage2-notice
 Source18: aurora-stage2-notice.desktop
+Source19: stage2-guard-warning
 Provides: aurora-stage2-ctxr-slot = 1
 Provides: update-m1n1 = %{version}-%{release}
 Obsoletes: update-m1n1 < %{version}
@@ -76,6 +77,7 @@ install -Dm644 %{SOURCE9} %{buildroot}%{_presetdir}/90-aurora-stage2.preset
 install -Dm644 /dev/null %{buildroot}%{_datadir}/aurora/stage2-sign-hook
 install -Dm644 %{SOURCE15} %{buildroot}%{_sysconfdir}/profile.d/aurora-upgrade-offer.sh
 install -Dm755 %{SOURCE17} %{buildroot}%{_libexecdir}/aurora/stage2-notice
+install -Dm755 %{SOURCE19} %{buildroot}%{_libexecdir}/aurora/stage2-guard-warning
 install -Dm644 %{SOURCE18} %{buildroot}%{_sysconfdir}/xdg/autostart/aurora-stage2-notice.desktop
 
 %pre
@@ -242,6 +244,7 @@ AURORA_RPM_TRANSACTION_PID=$PPID %{_sbindir}/update-aura --transaction-begin || 
 %{_libexecdir}/aurora/aurora-stage2-commit
 %{_libexecdir}/aurora/kernel-install-repair
 %{_libexecdir}/aurora/stage2-notice
+%{_libexecdir}/aurora/stage2-guard-warning
 %{_sysconfdir}/xdg/autostart/aurora-stage2-notice.desktop
 %{_unitdir}/aurora-stage2-commit.service
 %{_unitdir}/aurora-stage2-guard.service
@@ -258,6 +261,10 @@ AURORA_RPM_TRANSACTION_PID=$PPID %{_sbindir}/update-aura --transaction-begin || 
 %config(noreplace) %{_sysconfdir}/profile.d/aurora-upgrade-offer.sh
 
 %changelog
+* Sat Dec 26 2026 kaczordodgers <336236323+kaczordodgers@users.noreply.github.com> - 20261124-45
+- aurora-stage2-guard: warn on the desktop and in terminals two minutes before the
+  restart that ends an uncommitted trial. It still comes twelve minutes after boot.
+
 * Fri Dec 25 2026 kaczordodgers <336236323+kaczordodgers@users.noreply.github.com> - 20261124-44
 - Keep the live Stage 2 when the attempt record of the selected one is JSON but
   not an object, instead of stopping with an AttributeError.

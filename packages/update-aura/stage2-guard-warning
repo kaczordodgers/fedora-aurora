@@ -1,0 +1,27 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Runs two minutes before aurora-stage2-guard restarts an uncommitted trial boot.
+# Tells everybody who is logged in, then waits until the restart is due.
+wait=120
+run_user=${AURORA_RUN_USER:-/run/user}
+
+# Stays active after a commit, and when the trial is not the updater's to return.
+! systemctl is-active --quiet aurora-stage2-commit.service || exit 0
+
+title='This Mac is about to restart'
+text="This start was the test of a boot loader update, and the test was not confirmed.
+Save your work now: at $(date -d "+$wait seconds" +%H:%M) this Mac restarts and returns to the previous version."
+echo "aurora-stage2-guard: warning everybody who is logged in, restart in $wait seconds"
+
+# In the background and with a limit: a desktop that hangs must not delay the restart.
+printf '%s\n%s\n' "$title" "$text" | timeout 10 wall &
+if command -v notify-send >/dev/null; then
+    for bus in "$run_user"/*/bus; do
+        [ -S "$bus" ] || continue
+        uid=$(stat -c %u "$bus")
+        DBUS_SESSION_BUS_ADDRESS=unix:path=$bus timeout 10 \
+            setpriv --reuid="$uid" --regid="$(id -g "$uid")" --init-groups \
+            notify-send --app-name='Aurora Linux' --urgency=critical --icon=system-reboot "$title" "$text" &
+    done
+fi
+sleep "$wait"

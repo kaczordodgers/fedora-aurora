@@ -4,4 +4,6 @@ ConditionPathExists=/proc/device-tree/chosen/aurora,trial
 
 [Service]
 Type=oneshot
+# Without a warning, unsaved work would be lost. "-": the restart comes even if it fails.
+ExecStartPre=-/usr/libexec/aurora/stage2-guard-warning
 ExecStart=/usr/libexec/aurora/aurora-stage2-commit --guard

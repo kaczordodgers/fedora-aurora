@@ -3,7 +3,8 @@ Description=Limit an uncommitted Aurora Stage 2 trial to twelve minutes
 ConditionPathExists=/proc/device-tree/chosen/aurora,trial
 
 [Timer]
-OnBootSec=12min
+# stage2-guard-warning takes the last two of the twelve minutes.
+OnBootSec=10min
 AccuracySec=10s
 
 [Install]
